@@ -132,5 +132,7 @@
     { "arrangement_id": "33", "plant_id": "80" },
     { "arrangement_id": "34", "plant_id": "81" },
     { "arrangement_id": "36", "plant_id": "82" },
-    { "arrangement_id": "37", "plant_id": "83" }
+    { "arrangement_id": "37", "plant_id": "83" },
+    { "arrangement_id": "38", "plant_id": "36" },
+    { "arrangement_id": "38", "plant_id": "84" }
 ]
