@@ -51,6 +51,23 @@ class Fan extends Component<Props, State> {
 
     _timeoutID: NodeJS.Timeout | null = null;
 
+    // Touch gestures on phones. The listeners are attached natively with
+    // passive: false (React's are passive), so a pinch or swipe that starts on
+    // the photo zooms or pans the photo inside the fan instead of the page.
+    _maskRef = React.createRef<HTMLDivElement>();
+    _pinchStartDistance: number = 0;
+    _pinchStartZoomRatio: number = MIN_ZOOM_RATIO;
+    _pinchStartPosition: Point = { x: 0, y: 0 };
+    _pinchStartMidpoint: Point = { x: 0, y: 0 };
+    // One-finger drag: moves the photo while it can move, and hands whatever
+    // vertical motion the photo cannot take to the page, so the page scrolls
+    // once the photo reaches its edge (or at rest, when it cannot move).
+    _touchPanning: boolean = false;
+    _lastTouchPoint: Point = { x: 0, y: 0 };
+    _lastTouchTime: number = 0;
+    _pageScrollVelocity: number = 0; // px per ms, page scroll direction
+    _momentumFrame: number | null = null;
+
     static defaultProps = {
         positionOffset: { x: 0.5, y: 0.5 },
         bleeding: 1,
@@ -95,6 +112,35 @@ class Fan extends Component<Props, State> {
         this.setState(nextState);
     }
 
+    componentDidMount() {
+        const mask = this._maskRef.current;
+        if (mask == null) {
+            return;
+        }
+        const options = { passive: false };
+        mask.addEventListener("touchstart", this._onTouchStart, options);
+        mask.addEventListener("touchmove", this._onTouchMove, options);
+        mask.addEventListener("touchend", this._onTouchEnd, options);
+        mask.addEventListener("touchcancel", this._onTouchEnd, options);
+        // iOS Safari fires its own pinch events; stop them zooming the page.
+        mask.addEventListener("gesturestart", this._preventDefault, options);
+        mask.addEventListener("gesturechange", this._preventDefault, options);
+    }
+
+    componentWillUnmount() {
+        const mask = this._maskRef.current;
+        if (mask == null) {
+            return;
+        }
+        mask.removeEventListener("touchstart", this._onTouchStart);
+        mask.removeEventListener("touchmove", this._onTouchMove);
+        mask.removeEventListener("touchend", this._onTouchEnd);
+        mask.removeEventListener("touchcancel", this._onTouchEnd);
+        mask.removeEventListener("gesturestart", this._preventDefault);
+        mask.removeEventListener("gesturechange", this._preventDefault);
+        this._stopPageMomentum();
+    }
+
     shouldComponentUpdate(nextProps: Object, nextState: Object): boolean {
         // TODO: optimize
         return true;
@@ -137,15 +183,34 @@ class Fan extends Component<Props, State> {
         };
         position = this._constrainPosition(position, size, props.dimension);
 
+        // Same arrangement: keep the reader's zoom and pan. Phones resize the
+        // viewport whenever the address bar shows or hides (a tap or a page
+        // scroll), which re-renders with a new dimension; scale the current
+        // position to the new size rather than snapping back to rest.
         if (
             this.props.image != null &&
             props.image != null &&
-            this.props.image.getArrangementID() ==
-                props.image.getArrangementID() &&
-            this.props.image.getUrl() != props.image.getUrl()
+            this.props.image.getArrangementID() ===
+                props.image.getArrangementID()
         ) {
+            const previousWidth = this.state.initialImageSize.width;
+            const scale =
+                previousWidth > 0 ? initialImageSize.width / previousWidth : 1;
+            const keptPosition = this._constrainPosition(
+                {
+                    x: this.state.position.x * scale,
+                    y: this.state.position.y * scale,
+                },
+                {
+                    width: initialImageSize.width * this.state.zoomRatio,
+                    height: initialImageSize.height * this.state.zoomRatio,
+                },
+                props.dimension
+            );
             return {
                 ...this.state,
+                position: keptPosition,
+                layout,
                 initialImageSize,
                 imageSwitching,
             };
@@ -247,15 +312,182 @@ class Fan extends Component<Props, State> {
         this._startMoving(startPosition);
     }
 
-    _onTouchStart(event: Object) {
-        /* TODO: need to optimize ux for touch screen
-            const touchPoint = event.changedTouches[0];
-            const startPosition = {
-              x: touchPoint.clientX,
-              y: touchPoint.clientY,
+    _preventDefault = (event: Event) => {
+        event.preventDefault();
+    };
+
+    _getTouchPoint(touch: Touch): Point {
+        return { x: touch.clientX, y: touch.clientY };
+    }
+
+    _beginTouchGesture(touches: TouchList) {
+        if (touches.length >= 2) {
+            const a = this._getTouchPoint(touches[0]);
+            const b = this._getTouchPoint(touches[1]);
+            this._pinchStartDistance = Math.max(
+                1,
+                Math.hypot(a.x - b.x, a.y - b.y)
+            );
+            this._pinchStartZoomRatio = this.state.zoomRatio;
+            this._pinchStartPosition = this.state.position;
+            this._pinchStartMidpoint = {
+                x: (a.x + b.x) / 2,
+                y: (a.y + b.y) / 2,
             };
-            this._startMoving(startPosition);
-        */
+            this.setState({ mouseDown: false });
+            this._touchPanning = false;
+        } else if (touches.length === 1) {
+            this._touchPanning = true;
+            this._lastTouchPoint = this._getTouchPoint(touches[0]);
+            this._lastTouchTime = performance.now();
+            this._pageScrollVelocity = 0;
+        } else {
+            this._touchPanning = false;
+        }
+    }
+
+    _onTouchPan(point: Point) {
+        const now = performance.now();
+        const elapsed = Math.max(1, now - this._lastTouchTime);
+        const delta = {
+            x: point.x - this._lastTouchPoint.x,
+            y: point.y - this._lastTouchPoint.y,
+        };
+        this._lastTouchPoint = point;
+        this._lastTouchTime = now;
+
+        const desired = {
+            x: this.state.position.x + delta.x,
+            y: this.state.position.y + delta.y,
+        };
+        const size = {
+            width: this.state.zoomRatio * this.state.initialImageSize.width,
+            height: this.state.zoomRatio * this.state.initialImageSize.height,
+        };
+        const actual = this._constrainPosition(
+            desired,
+            size,
+            this.props.dimension
+        );
+        if (
+            actual.x !== this.state.position.x ||
+            actual.y !== this.state.position.y
+        ) {
+            this.setState({ position: actual });
+        }
+
+        // Swiping up past the photo's bottom edge scrolls the page down, and
+        // the other way round, like a scroll area nested in the page.
+        const pageScroll = -(desired.y - actual.y);
+        if (pageScroll !== 0) {
+            window.scrollBy(0, pageScroll);
+        }
+        const velocity = pageScroll / elapsed;
+        this._pageScrollVelocity =
+            0.8 * velocity + 0.2 * this._pageScrollVelocity;
+    }
+
+    // Lets a flick that was scrolling the page coast and slow down, as the
+    // page's own scrolling would.
+    _startPageMomentum() {
+        let velocity = this._pageScrollVelocity;
+        if (
+            Math.abs(velocity) < 0.1 ||
+            performance.now() - this._lastTouchTime > 100
+        ) {
+            return;
+        }
+        let last = performance.now();
+        const step = (time: number) => {
+            const elapsed = Math.min(50, time - last);
+            last = time;
+            window.scrollBy(0, velocity * elapsed);
+            velocity *= Math.pow(0.95, elapsed / 16);
+            this._momentumFrame =
+                Math.abs(velocity) > 0.02 ? requestAnimationFrame(step) : null;
+        };
+        this._momentumFrame = requestAnimationFrame(step);
+    }
+
+    _stopPageMomentum() {
+        if (this._momentumFrame != null) {
+            cancelAnimationFrame(this._momentumFrame);
+            this._momentumFrame = null;
+        }
+    }
+
+    _onTouchStart = (event: TouchEvent) => {
+        event.preventDefault();
+        this._stopPageMomentum();
+        this._beginTouchGesture(event.touches);
+    };
+
+    _onTouchEnd = (event: TouchEvent) => {
+        event.preventDefault();
+        if (event.touches.length === 0 && this._touchPanning) {
+            this._startPageMomentum();
+        }
+        // Lifting one finger of a pinch carries on as a pan from the
+        // remaining finger, without a jump.
+        this._beginTouchGesture(event.touches);
+    };
+
+    _onTouchMove = (event: TouchEvent) => {
+        event.preventDefault();
+        if (event.touches.length >= 2) {
+            this._onPinch(
+                this._getTouchPoint(event.touches[0]),
+                this._getTouchPoint(event.touches[1])
+            );
+        } else if (event.touches.length === 1 && this._touchPanning) {
+            this._onTouchPan(this._getTouchPoint(event.touches[0]));
+        }
+    };
+
+    // Zooms about the fingers' midpoint: the spot of the photo that was under
+    // the midpoint when the pinch began stays under it, so moving both
+    // fingers also pans.
+    _onPinch(a: Point, b: Point) {
+        const fan = document.getElementById("fan");
+        if (fan == null) {
+            return;
+        }
+        const rect = fan.getBoundingClientRect();
+        const distance = Math.hypot(a.x - b.x, a.y - b.y);
+        let nextZoomRatio =
+            (this._pinchStartZoomRatio * distance) / this._pinchStartDistance;
+        nextZoomRatio = Math.min(
+            MAX_ZOOM_RATIO,
+            Math.max(MIN_ZOOM_RATIO, nextZoomRatio)
+        );
+        const scale = nextZoomRatio / this._pinchStartZoomRatio;
+        const startOffset = {
+            x:
+                this._pinchStartMidpoint.x -
+                rect.left -
+                this._pinchStartPosition.x,
+            y:
+                this._pinchStartMidpoint.y -
+                rect.top -
+                this._pinchStartPosition.y,
+        };
+        const midpoint = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        const nextPosition = {
+            x: midpoint.x - rect.left - startOffset.x * scale,
+            y: midpoint.y - rect.top - startOffset.y * scale,
+        };
+        const nextSize = {
+            width: nextZoomRatio * this.state.initialImageSize.width,
+            height: nextZoomRatio * this.state.initialImageSize.height,
+        };
+        this.setState({
+            zoomRatio: nextZoomRatio,
+            position: this._constrainPosition(
+                nextPosition,
+                nextSize,
+                this.props.dimension
+            ),
+        });
     }
 
     _startMoving(startPosition: Point) {
@@ -272,18 +504,6 @@ class Fan extends Component<Props, State> {
         });
     }
 
-    _onTouchEnd(event: Object) {
-        this.setState({
-            mouseDown: false,
-        });
-    }
-
-    _onTouchCancel(event: Object) {
-        this.setState({
-            mouseDown: false,
-        });
-    }
-
     _onMouseMove(event: React.MouseEvent<HTMLDivElement, MouseEvent>) {
         if (!this.state.mouseDown) {
             return;
@@ -293,20 +513,6 @@ class Fan extends Component<Props, State> {
         const nextPosition = {
             x: event.clientX,
             y: event.clientY,
-        };
-        this._onMoving(nextPosition);
-    }
-
-    _onTouchMove(event: React.TouchEvent<HTMLDivElement>) {
-        if (!this.state.mouseDown) {
-            return;
-        }
-        event.preventDefault();
-        event.stopPropagation();
-        const touchPoint = event.changedTouches[0];
-        const nextPosition = {
-            x: touchPoint.clientX,
-            y: touchPoint.clientY,
         };
         this._onMoving(nextPosition);
     }
@@ -510,8 +716,10 @@ class Fan extends Component<Props, State> {
             >
                 <div
                     id="mask"
+                    ref={this._maskRef}
                     className={classNames("middle")}
                     style={{
+                        touchAction: "none",
                         position: "relative",
                         top: -bleeding + "px",
                         left: -bleeding + "px",
@@ -530,10 +738,6 @@ class Fan extends Component<Props, State> {
                     onMouseDown={this._onMouseDown.bind(this)}
                     onMouseMove={this._onMouseMove.bind(this)}
                     onMouseUp={this._onMouseUp.bind(this)}
-                    onTouchStart={this._onTouchStart.bind(this)}
-                    onTouchEnd={this._onTouchEnd.bind(this)}
-                    onTouchMove={this._onTouchMove.bind(this)}
-                    onTouchCancel={this._onTouchCancel.bind(this)}
                 >
                     {this._getLoadingIndicator()}
                 </div>
