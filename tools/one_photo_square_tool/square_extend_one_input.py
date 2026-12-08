@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageOps
-from scipy.ndimage import gaussian_filter, gaussian_filter1d
+from scipy.ndimage import gaussian_filter, gaussian_filter1d, median_filter
 
 
 def smoothstep(value: np.ndarray) -> np.ndarray:
@@ -169,16 +169,36 @@ def extend(source: np.ndarray) -> np.ndarray:
 
     left_edges=detect_board_edges(0,wall_overlap)
     right_edges=detect_board_edges(w-wall_overlap,w)
-    left_mid=(left_edges[0]+left_edges[1])/2
-    right_mid=(right_edges[0]+right_edges[1])/2
-    span=ix(160)
-    left_slope=np.polyfit(np.arange(span),left_mid[:span],1)[0]
-    right_slope=np.polyfit(np.arange(span),right_mid[-span:],1)[0]
-    curve_coefficient=-.000005*sy/(sx*sx)
-    left_offset=np.arange(-left,0,dtype=np.float32)
-    right_offset=np.arange(1,h-right+1,dtype=np.float32)
-    left_rise=left_slope*left_offset+curve_coefficient*left_offset**2
-    right_rise=right_slope*right_offset+curve_coefficient*right_offset**2
+
+    # Fit the photographed board's actual lower arc over its full width.
+    # The short local tangent formerly used here over-curved one extension
+    # and flattened the other. The front lip and bottom border are two edges
+    # of the same plank, so continue both with the same global displacement.
+    lower_y0=max(0,lower-iy(50))
+    lower_y1=min(h,lower+iy(100))
+    lower_lum=(source[lower_y0:lower_y1].astype(np.float32)
+               *np.array([.2126,.7152,.0722],dtype=np.float32)).sum(2)
+    lower_blur=gaussian_filter(lower_lum,
+                               sigma=(max(1,1.4*sy),max(1,8*sx)))
+    step=max(1,iy(3))
+    vertical_change=lower_blur[step:]-lower_blur[:-step]
+    photographed_lower=lower_y0+vertical_change.argmin(axis=0)
+    photographed_lower=median_filter(photographed_lower,
+                                      size=max(3,ix(31)|1))
+    photographed_lower=gaussian_filter1d(
+        photographed_lower.astype(np.float32),max(1,12*sx))
+    fit_x=np.arange(ix(100),w-ix(100))
+    lower_model=np.polyfit(fit_x,photographed_lower[fit_x],2)
+    residual=photographed_lower[fit_x]-np.polyval(lower_model,fit_x)
+    inliers=np.abs(residual)<max(2,iy(8))
+    if inliers.sum()>w//2:
+        lower_model=np.polyfit(fit_x[inliers],photographed_lower[fit_x[inliers]],2)
+    left_edges=(left_edges[0],photographed_lower[:wall_overlap])
+    right_edges=(right_edges[0],photographed_lower[w-wall_overlap:])
+    left_x=np.arange(-left,0,dtype=np.float32)
+    right_x=np.arange(w,w+(h-right),dtype=np.float32)
+    left_rise=np.polyval(lower_model,left_x)-np.polyval(lower_model,0)
+    right_rise=np.polyval(lower_model,right_x)-np.polyval(lower_model,w-1)
 
     def extend_table(side: str) -> None:
         if side=="left":
@@ -194,7 +214,8 @@ def extend(source: np.ndarray) -> np.ndarray:
         extent=canvas_stop-canvas_start
         if donor_start<0 or donor_start+extent>w:
             raise ValueError("The wood donor range lies outside the source photo.")
-        donor_upper,donor_lower=detect_board_edges(donor_start,donor_start+extent)
+        donor_upper,_=detect_board_edges(donor_start,donor_start+extent)
+        donor_lower=photographed_lower[donor_start:donor_start+extent]
         y=np.arange(table_top,h,dtype=np.float32)[:,None]
         tu,tl=target_upper[None,:],target_lower[None,:]
         du,dl=donor_upper[None,:],donor_lower[None,:]
@@ -299,7 +320,10 @@ def extend(source: np.ndarray) -> np.ndarray:
         clipped_x=np.clip(source_x,0,w-1)
         original=source[first:end_warp,clipped_x].astype(np.float32)
         replacement=candidate*(1-alpha[:,:,None])+original*alpha[:,:,None]
-        region=np.where((y>=edge2d)[:,:,None],replacement,base)
+        # Fractional pixel coverage avoids a one-pixel staircase along the
+        # shallow rear table curve, without blurring wall or wood texture.
+        coverage=np.clip(y-edge2d+.5,0,1)[:,:,None]
+        region=base*(1-coverage)+replacement*coverage
         out[first:end_warp,canvas_x]=np.clip(np.rint(region),0,255).astype(np.uint8)
 
     assert out.shape==(h,h,3)
