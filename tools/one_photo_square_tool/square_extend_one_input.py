@@ -106,6 +106,21 @@ def extend(source: np.ndarray) -> np.ndarray:
         ),0,255).astype(np.uint8)
         return donor
 
+    def select_clean_wall_start(preferred: int, extent: int) -> int:
+        """Avoid copying foliage into a side wall extension."""
+        options=list(dict.fromkeys((preferred,ix(95),
+                                     w-extent-ix(95),w-extent)))
+        def foreground_score(start: int) -> float:
+            if start<0 or start+extent>w:
+                return float("inf")
+            block=source[:table_top:8,start:start+extent:8].astype(np.float32)
+            maximum=block.max(axis=2)
+            saturation=(maximum-block.min(axis=2))/(maximum+1)
+            return float(np.maximum(saturation-.24,0).mean())
+        baseline=foreground_score(preferred)
+        best=min(options,key=foreground_score)
+        return best if baseline>.003 and foreground_score(best)<baseline*.4 else preferred
+
     def extend_wall(side: str) -> None:
         if side=="left":
             canvas_start,canvas_stop=0,left_extent
@@ -114,6 +129,7 @@ def extend(source: np.ndarray) -> np.ndarray:
             canvas_start,canvas_stop=right-wall_overlap,h
             donor_start=w-(canvas_stop-canvas_start)-ix(95)
         extent=canvas_stop-canvas_start
+        donor_start=select_clean_wall_start(donor_start,extent)
         if donor_start<0 or donor_start+extent>w:
             raise ValueError("The wall donor range lies outside the source photo.")
         donor=wall_donor(donor_start,donor_start+extent).astype(np.float32)
