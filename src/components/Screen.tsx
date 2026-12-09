@@ -194,6 +194,11 @@ class Screen extends Component<Props, State> {
                     image={this.props.image}
                     maskLoaded={this.props.maskLoaded}
                     positionOffset={this._getPositionOffset()}
+                    defaultZoom={
+                        this.props.arrangement
+                            ? this.props.arrangement.getDefaultZoom()
+                            : null
+                    }
                 />
                 <div
                     className={classNames("left", {

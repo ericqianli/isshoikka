@@ -72,6 +72,7 @@
     { "arrangement_id": "32", "plant_id": "33" },
     { "arrangement_id": "33", "plant_id": "33" },
     { "arrangement_id": "13", "plant_id": "35" },
+    { "arrangement_id": "38", "plant_id": "35" },
     { "arrangement_id": "30", "plant_id": "36" },
     { "arrangement_id": "14", "plant_id": "37" },
     { "arrangement_id": "14", "plant_id": "38" },
@@ -133,6 +134,7 @@
     { "arrangement_id": "34", "plant_id": "81" },
     { "arrangement_id": "36", "plant_id": "82" },
     { "arrangement_id": "37", "plant_id": "83" },
-    { "arrangement_id": "38", "plant_id": "36" },
-    { "arrangement_id": "38", "plant_id": "84" }
+    { "arrangement_id": "40", "plant_id": "36" },
+    { "arrangement_id": "40", "plant_id": "84" },
+    { "arrangement_id": "39", "plant_id": "85" }
 ]

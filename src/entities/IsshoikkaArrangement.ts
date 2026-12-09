@@ -11,7 +11,6 @@ import type { Point } from "../components/Fan";
 const IMAGE_PATH = "./images/";
 // const IMAGE_PATH = process.env.PUBLIC_URL + "/images/";
 
-
 export default class IsshoikkaArrangement {
     _id: number;
     _date: string;
@@ -43,6 +42,13 @@ export default class IsshoikkaArrangement {
             default:
                 return IMAGE_PATH + this._id + ".jpg";
         }
+    }
+
+    // The arrangement's resting zoom, when it should open closer than the
+    // default fit (config "zoom", same scale as Fan's zoomRatio).
+    getDefaultZoom(): number | null {
+        const zoom = this._config.get("zoom");
+        return typeof zoom === "number" ? zoom : null;
     }
 
     getImageOffset(): Point {

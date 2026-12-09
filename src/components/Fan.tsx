@@ -6,6 +6,7 @@
 import IsshoikkaImage from "../entities/IsshoikkaImage";
 import LoadingIndicator from "./LoadingIndicator";
 import React, { Component } from "react";
+import ReactDOM from "react-dom";
 
 const classNames = require("classnames");
 
@@ -39,11 +40,19 @@ type Props = {
     bleeding: number;
     maskLoaded: boolean;
     positionOffset: Point;
+    defaultZoom: number | null;
 };
 
 const MIN_ZOOM_RATIO: number = 0.92;
 const MAX_ZOOM_RATIO: number = 3.0;
 const ZOOM_STEP: number = 0.005;
+
+// Opening the dev server with ?tune (e.g. localhost:3000/?tune#38) shows the
+// current zoom and pan as an arrangement config to paste into
+// arrangements.json, for setting an arrangement's resting view by hand.
+const TUNE_MODE: boolean =
+    process.env.NODE_ENV === "development" &&
+    /(^|[?&])tune(=|&|$)/.test(window.location.search.slice(1));
 
 class Fan extends Component<Props, State> {
     _startMousePosition: Point = { x: 0, y: 0 };
@@ -70,6 +79,7 @@ class Fan extends Component<Props, State> {
 
     static defaultProps = {
         positionOffset: { x: 0.5, y: 0.5 },
+        defaultZoom: null,
         bleeding: 1,
     };
 
@@ -171,15 +181,17 @@ class Fan extends Component<Props, State> {
             layout,
             props.dimension
         );
+        const restingZoom = this._getRestingZoom(props);
         let position = this._getInitialPosition(
             props.image,
             initialImageSize,
             props.dimension,
-            props.positionOffset
+            props.positionOffset,
+            restingZoom
         );
         const size = {
-            width: initialImageSize.width * MIN_ZOOM_RATIO,
-            height: initialImageSize.height * MIN_ZOOM_RATIO,
+            width: initialImageSize.width * restingZoom,
+            height: initialImageSize.height * restingZoom,
         };
         position = this._constrainPosition(position, size, props.dimension);
 
@@ -217,7 +229,7 @@ class Fan extends Component<Props, State> {
         }
         return {
             ...this.state,
-            zoomRatio: MIN_ZOOM_RATIO,
+            zoomRatio: restingZoom,
             position,
             layout,
             initialImageSize,
@@ -267,11 +279,23 @@ class Fan extends Component<Props, State> {
         }
     }
 
+    _getRestingZoom(props: Props): number {
+        const zoom = props.defaultZoom;
+        if (zoom == null) {
+            return MIN_ZOOM_RATIO;
+        }
+        return Math.min(MAX_ZOOM_RATIO, Math.max(MIN_ZOOM_RATIO, zoom));
+    }
+
+    // The offset is the fraction of (container - photo) the photo is shifted
+    // by, per axis: the same formula as CSS percentage background-position,
+    // which GalleryFan relies on to frame the photo identically.
     _getInitialPosition(
         image: IsshoikkaImage | null,
         initialImageDimension: Dimension,
         containerDimension: Dimension,
-        positionOffset: Point
+        positionOffset: Point,
+        zoomRatio: number
     ): Point {
         if (image == null) {
             return {
@@ -282,11 +306,11 @@ class Fan extends Component<Props, State> {
         return {
             x:
                 (containerDimension.width -
-                    initialImageDimension.width * MIN_ZOOM_RATIO) *
+                    initialImageDimension.width * zoomRatio) *
                 positionOffset.x,
             y:
                 (containerDimension.height -
-                    initialImageDimension.height * MIN_ZOOM_RATIO) *
+                    initialImageDimension.height * zoomRatio) *
                 positionOffset.y,
         };
     }
@@ -695,6 +719,55 @@ class Fan extends Component<Props, State> {
         };
     }
 
+    // Inverse of _getInitialPosition for the current view.
+    _getTuneConfig(): string {
+        const round = (value: number) => Math.round(value * 1000) / 1000;
+        const offset = (container: number, size: number, position: number) => {
+            const room = container - size;
+            return Math.abs(room) < 0.5 ? 0.5 : round(position / room);
+        };
+        const zoom = this.state.zoomRatio;
+        const size = this.state.initialImageSize;
+        return JSON.stringify({
+            offsetX: offset(
+                this.props.dimension.width,
+                size.width * zoom,
+                this.state.position.x
+            ),
+            offsetY: offset(
+                this.props.dimension.height,
+                size.height * zoom,
+                this.state.position.y
+            ),
+            zoom: round(zoom),
+        });
+    }
+
+    _getTuneReadout() {
+        if (!TUNE_MODE || this.props.image == null) {
+            return null;
+        }
+        return ReactDOM.createPortal(
+            <div
+                style={{
+                    position: "fixed",
+                    left: "8px",
+                    bottom: "8px",
+                    zIndex: 1000,
+                    padding: "6px 8px",
+                    background: "rgba(0, 0, 0, 0.75)",
+                    color: "#fff",
+                    font: "12px/1.4 monospace",
+                    userSelect: "text",
+                    WebkitUserSelect: "text",
+                }}
+            >
+                #{this.props.image.getArrangementID()} {this._getTuneConfig()}
+            </div>,
+            document.body
+        );
+    }
+
     _getLoadingIndicator() {
         if (this.props.image != null) {
             return null;
@@ -741,6 +814,7 @@ class Fan extends Component<Props, State> {
                 >
                     {this._getLoadingIndicator()}
                 </div>
+                {this._getTuneReadout()}
             </div>
         );
     }

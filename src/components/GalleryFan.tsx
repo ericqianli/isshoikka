@@ -10,9 +10,11 @@ import React, { Component } from "react";
 
 const classNames = require("classnames");
 
-// Same resting zoom as Fan.tsx (MIN_ZOOM_RATIO), so a gallery fan frames the
-// photo exactly like the main page does before any zoom or pan.
+// Same resting zoom as Fan.tsx (MIN_ZOOM_RATIO, or the arrangement's own
+// config zoom), so a gallery fan frames the photo exactly like the main page
+// does before any zoom or pan.
 const ZOOM_RATIO: number = 0.92;
+const MAX_ZOOM_RATIO: number = 3.0;
 
 type Props = {
     arrangement: IsshoikkaArrangement;
@@ -35,13 +37,14 @@ class GalleryFan extends Component<Props, State> {
     }
 
     componentDidMount() {
-        IsshoikkaDBUtil.loadImageByArrangement(this.props.arrangement, "low").then(
-            (image) => {
-                if (!this._unmounted) {
-                    this.setState({ image });
-                }
+        IsshoikkaDBUtil.loadImageByArrangement(
+            this.props.arrangement,
+            "low"
+        ).then((image) => {
+            if (!this._unmounted) {
+                this.setState({ image });
             }
-        );
+        });
     }
 
     componentWillUnmount() {
@@ -60,7 +63,24 @@ class GalleryFan extends Component<Props, State> {
         const dimension = image.getDimension();
         const portrait = dimension.height / dimension.width > 1;
         const offset = this.props.arrangement.getImageOffset();
-        const percent = ZOOM_RATIO * 100 + "%";
+        const configZoom = this.props.arrangement.getDefaultZoom();
+        const zoom =
+            configZoom == null
+                ? ZOOM_RATIO
+                : Math.min(MAX_ZOOM_RATIO, Math.max(ZOOM_RATIO, configZoom));
+        const percent = zoom * 100 + "%";
+        if (configZoom != null) {
+            // Zoomed in, the photo overflows on both axes, so both offsets
+            // apply (unclamped: the tune readout records them as measured).
+            return {
+                backgroundImage: "url(" + image.getUrl() + ")",
+                backgroundSize: portrait
+                    ? percent + " auto"
+                    : "auto " + percent,
+                backgroundPosition:
+                    offset.x * 100 + "% " + offset.y * 100 + "%",
+            };
+        }
         return {
             backgroundImage: "url(" + image.getUrl() + ")",
             backgroundSize: portrait ? percent + " auto" : "auto " + percent,
